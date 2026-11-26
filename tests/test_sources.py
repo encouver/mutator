@@ -42,6 +42,9 @@ CASES = {
     "src/pkg/node_modules/foo.py": False,
     "target/generated/Foo.java": False,
     "build/out.py": False,
+    "sub/build/x.py": True,
+    "myenv/pyvenv.cfg": None,
+    "myenv/z.py": False,
     "src/pkg/foo_test.go": False,
     "src/pkg/test_foo.py": False,
     "src/pkg/foo_test.py": False,
@@ -62,7 +65,7 @@ CASES = {
 
 def _tree(root: Path) -> None:
     for relative in CASES:
-        _write(root, relative)
+        _write(root, relative, "" if relative.endswith(".cfg") else None)
 
 
 def test_walk_skips_root_and_src_test_trees_but_mutates_a_deeper_test_directory(tmp_path):
@@ -164,8 +167,29 @@ def test_an_explicit_skip_dir_file_is_not_reported_as_a_test(tmp_path, capsys):
 def test_a_skip_directory_is_not_entered(tmp_path):
     from mutator.sources import _enter
 
-    assert _enter(tmp_path, "target", tmp_path, {"target"}, {"test"}) is False
-    assert _enter(tmp_path, "src", tmp_path, {"target"}, {"test"}) is True
+    crapper = ensure_crapper()
+    tests = {"test", "tests"}
+    assert _enter(tmp_path, "target", tmp_path, tests, crapper) is False
+    assert _enter(tmp_path, "node_modules", tmp_path, tests, crapper) is False
+    assert _enter(tmp_path, "src", tmp_path, tests, crapper) is True
     (tmp_path / "src").mkdir()
-    assert _enter(tmp_path / "src", "test", tmp_path, {"target"}, {"test", "tests"}) is False
-    assert _enter(tmp_path / "src", "main", tmp_path, {"target"}, {"test", "tests"}) is True
+    assert _enter(tmp_path / "src", "build", tmp_path, tests, crapper) is True
+    assert _enter(tmp_path / "src", "node_modules", tmp_path, tests, crapper) is False
+    assert _enter(tmp_path / "src", "test", tmp_path, tests, crapper) is False
+    assert _enter(tmp_path / "src", "main", tmp_path, tests, crapper) is True
+
+
+def test_build_output_is_skipped_only_at_the_root_and_a_virtualenv_anywhere(tmp_path):
+    crapper = ensure_crapper()
+    deep = _write(tmp_path, "sub/build/x.py")
+    top = _write(tmp_path, "build/y.py")
+    _write(tmp_path, "myenv/pyvenv.cfg", "")
+    venv = _write(tmp_path, "myenv/z.py")
+    _write(tmp_path, "pkg/env/pyvenv.cfg", "")
+    nested_file = _write(tmp_path, "pkg/env/lib/w.py")
+    modules = _write(tmp_path, "a/b/node_modules/m.py")
+    assert is_mutable_source(deep, tmp_path, crapper) is True
+    assert is_mutable_source(top, tmp_path, crapper) is False
+    assert is_mutable_source(venv, tmp_path, crapper) is False
+    assert is_mutable_source(nested_file, tmp_path, crapper) is False
+    assert is_mutable_source(modules, tmp_path, crapper) is False

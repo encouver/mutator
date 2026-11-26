@@ -7,7 +7,9 @@ walks the tree itself.
 A path relative to the project root is a test path when its first component is
 a TEST_DIRS name (test, tests, spec, specs, or __tests__), or when it sits
 under src/test or src/tests, the Maven and Gradle test layout. SKIP_DIRS are
-skipped at any depth. Filename-based test files are still detected by
+skipped at any depth, except OUTPUT_DIRS (build, dist, ...), which are skipped
+only directly under the root. A directory that holds pyvenv.cfg is a
+virtualenv and is skipped whatever its name. Filename-based test files are still detected by
 crapper.discover.is_test_file, applied to the filename so the any-depth
 directory check is not reused.
 
@@ -53,13 +55,29 @@ def _relative_to(path: Path, root: Path) -> Path | None:
         return None
 
 
+def _skipped_dir(root: Path, parts: tuple[str, ...], crapper) -> bool:
+    """Same rule as crapper.discover: OUTPUT_DIRS only at the root, any virtualenv."""
+
+    if os.path.lexists(root.joinpath(*parts, "pyvenv.cfg")):
+        return True
+    name = parts[-1]
+    if name in getattr(crapper.discover, "OUTPUT_DIRS", set()):
+        return len(parts) == 1
+    return name in crapper.discover.SKIP_DIRS
+
+
+def _in_skipped_dir(relative: Path, root: Path, crapper) -> bool:
+    parts = relative.parts[:-1]
+    return any(_skipped_dir(root, parts[: i + 1], crapper) for i in range(len(parts)))
+
+
 def is_mutable_source(path: Path, root: Path, crapper) -> bool:
     if crapper.discover.language_of(path) is None:
         return False
     relative = _relative_to(path, root)
     if relative is None:
         return False
-    if not set(crapper.discover.SKIP_DIRS).isdisjoint(relative.parts):
+    if _in_skipped_dir(relative, root.resolve(), crapper):
         return False
     if is_test_path(relative, set(crapper.discover.TEST_DIRS)):
         return False
@@ -79,15 +97,14 @@ def is_skipped_test(path: Path, root: Path, crapper) -> bool:
     return crapper.discover.is_test_file(path.name)
 
 
-def _enter(current: Path, name: str, root: Path, skip_dirs: set[str], test_dirs: set[str]) -> bool:
-    if name in skip_dirs:
-        return False
+def _enter(current: Path, name: str, root: Path, test_dirs: set[str], crapper) -> bool:
     relative = _relative_to(current / name, root)
+    if _skipped_dir(root, relative.parts if relative else (name,), crapper):
+        return False
     return relative is None or not is_test_path(relative, test_dirs)
 
 
 def iter_source_files(roots: list[Path], project_root: Path, crapper) -> list[Path]:
-    skip_dirs = set(crapper.discover.SKIP_DIRS)
     test_dirs = set(crapper.discover.TEST_DIRS)
     project_root = project_root.resolve()
     files: set[Path] = set()
@@ -102,7 +119,7 @@ def iter_source_files(roots: list[Path], project_root: Path, crapper) -> list[Pa
         for dirpath, dirnames, filenames in os.walk(start):
             current = Path(dirpath)
             dirnames[:] = [
-                name for name in dirnames if _enter(current, name, project_root, skip_dirs, test_dirs)
+                name for name in dirnames if _enter(current, name, project_root, test_dirs, crapper)
             ]
             for name in filenames:
                 path = (current / name).resolve()
